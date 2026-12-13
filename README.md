@@ -13,6 +13,9 @@ Understand a big repository quickly, and know what a change will hit before you 
 
 Everything is static analysis: nothing in the repository is executed.
 
+`cra chat` lets you ask those questions in plain language, with a model of your choice
+([Ask in plain language](#ask-in-plain-language-cra-chat)).
+
 An AI coding agent can ask the same questions while it works. `cra hermes install` connects the
 analyzer to [Hermes Agent](https://hermesagent.com), and `cra mcp` serves any other MCP client:
 see [Let an agent use it](#let-an-agent-use-it-hermes-agent).
@@ -159,6 +162,7 @@ REMOVAL: BECOMES DEAD CODE, SAFE TO DELETE WITH IT (2)
 | `cra find <text>` | Search symbols by name |
 | `cra backtest [path]` | Replay git history to measure how well the radius predicts real changes |
 | `cra index [path] [--force]` | Build the index explicitly (other commands do it when needed) |
+| `cra chat [-q "question"]` | Ask about the repo in plain language. Read-only; needs a model API key |
 | `cra hermes install` | Connect to Hermes Agent: register the tool server and install the skill. Also `status`, `uninstall` |
 | `cra mcp` | Run as an MCP tool server on stdin/stdout. Started by the agent, not by hand |
 
@@ -178,6 +182,34 @@ Useful options for `impact`: `--depth N` (default 6 hops), `--min-confidence X` 
 4. Red, green, refactor. Run the "Tests to run" list in the loop and the full suite at the end.
 5. `cra impact --diff` on the finished change. Anything that appears there and was not in step 2
    deserves a second look.
+
+## Ask in plain language: `cra chat`
+
+```bash
+export ANTHROPIC_API_KEY=...        # or one of the other two options below
+cd your-repo
+cra chat                            # a conversation; /reset and /exit inside it
+cra chat -q "what breaks if I change OrderService.place_order?"
+```
+
+The model gets the analyzer's tools (map, find, explain, blast radius, diff impact) and a guarded
+file reader, and answers from what they return. It is read-only: it explains and plans, and tells
+you the edits and the tests to run. It never changes a file or runs a command. For an agent that
+makes the changes, use Hermes (next section).
+
+| Model access | Set in your shell | Also needed |
+|---|---|---|
+| Anthropic | `ANTHROPIC_API_KEY` | nothing; `--model` to pick another model |
+| OpenAI-compatible (OpenAI, Azure OpenAI v1, Ollama, vLLM, ...) | `OPENAI_API_KEY` and/or `OPENAI_BASE_URL` | `--model NAME` |
+| AWS Bedrock | `AWS_BEARER_TOKEN_BEDROCK`, or normal AWS credentials with `boto3` installed | `--model MODEL_ID`, `AWS_REGION` |
+
+- Keys are read from the environment and never written anywhere. `--provider` forces a choice when
+  several are set; `CRA_CHAT_MODEL` saves typing `--model`.
+- What a tool returns, including the code it quotes, is sent to the model you chose. Use a local
+  endpoint (`--base-url http://localhost:11434/v1`) for code that must not leave the machine.
+- The file reader stays inside the repository and refuses files that usually hold secrets
+  (`.env`, keys, credentials).
+- No extra packages: the calls are plain HTTPS from the standard library.
 
 ## Let an agent use it: Hermes Agent
 
@@ -403,6 +435,7 @@ pytest
 | `overview.py`, `render.py`, `cli.py` | Map and explain views, text and markdown output, commands |
 | `service.py` | Queries shared by the command line and the agent tools |
 | `mcp_server.py`, `mcp_tools.py` | The MCP stdio server and the five tools it offers |
+| `chat.py` | `cra chat`: the tool loop and the three model providers |
 | `hermes.py`, `skills/coderepoanalyzer/SKILL.md` | Hermes Agent installer and the skill it installs |
 | `store.py`, `sources.py`, `gitsig.py` | SQLite index and parse cache, file and git access |
 | `tests/fixtures/` | Two small projects (Python, Java) the tests assert against |

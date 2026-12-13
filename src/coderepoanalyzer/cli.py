@@ -1,4 +1,4 @@
-"""Command line: cra index | map | explain | impact | find | backtest | mcp | hermes
+"""Command line: cra index | map | explain | impact | find | backtest | chat | mcp | hermes
 
 The index is built on first use and refreshed automatically whenever a file changes, so the usual
 flow is simply:  cd <repo> && cra map
@@ -156,6 +156,15 @@ def cmd_mcp(args):
     return mcp_server.main(root=args.repo, jobs=args.jobs)
 
 
+def cmd_chat(args):
+    from . import chat
+    try:
+        return chat.run(args.repo, provider_name=args.provider, model=args.model, base_url=args.base_url,
+                        question=args.question, max_steps=args.max_steps, jobs=args.jobs)
+    except chat.ChatError as e:
+        _die(str(e))
+
+
 def cmd_hermes(args):
     from . import hermes
     if args.action == "status":
@@ -229,6 +238,16 @@ def build_parser():
     s.add_argument("-C", "--repo", help="repository analysed by default (default: the directory the server is started in)")
     s.add_argument("-j", "--jobs", type=int, help="parser processes (default: CPU count)")
     s.set_defaults(fn=cmd_mcp)
+
+    s = sub.add_parser("chat", help="ask questions about the repo in plain language (read-only; needs a model API key)")
+    s.add_argument("-C", "--repo", default=".", help="repository root (default: current directory)")
+    s.add_argument("-q", "--question", help="ask one question, print the answer and exit")
+    s.add_argument("--provider", choices=["anthropic", "openai", "bedrock"], help="default: picked from the keys in your environment")
+    s.add_argument("--model", help="model name or id (needed for openai and bedrock)")
+    s.add_argument("--base-url", help="endpoint for an OpenAI-compatible server, e.g. http://localhost:11434/v1")
+    s.add_argument("--max-steps", type=int, default=12, help="tool rounds allowed per question (default 12)")
+    s.add_argument("-j", "--jobs", type=int, help="parser processes (default: CPU count)")
+    s.set_defaults(fn=cmd_chat)
 
     s = sub.add_parser("hermes", help="connect to Hermes Agent: register the tool server and install the skill")
     s.add_argument("action", choices=["install", "status", "uninstall"])
