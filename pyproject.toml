@@ -1,0 +1,42 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "coderepoanalyzer"
+version = "0.1.0"
+description = "Understand a big repo fast: code graph, blast radius and history backtest for Python and Java"
+readme = "README.md"
+requires-python = ">=3.9"
+authors = [{ name = "mahi80" }]
+keywords = ["code-analysis", "call-graph", "impact-analysis", "blast-radius", "tdd", "static-analysis"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3",
+    "Topic :: Software Development :: Quality Assurance",
+]
+# Python repos need nothing beyond the standard library (parsed with `ast`).
+# tree-sitter is only used for Java; if it is missing, Java files are skipped with a warning.
+dependencies = [
+    "tree-sitter>=0.23",
+    "tree-sitter-java>=0.23",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=7", "build"]
+
+[project.urls]
+Homepage = "https://github.com/mahi80/CodeRepoAnalyzer"
+Issues = "https://github.com/mahi80/CodeRepoAnalyzer/issues"
+
+[project.scripts]
+cra = "coderepoanalyzer.cli:main"
+coderepoanalyzer = "coderepoanalyzer.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+norecursedirs = ["fixtures", ".git", ".cra", "build", "dist"]
