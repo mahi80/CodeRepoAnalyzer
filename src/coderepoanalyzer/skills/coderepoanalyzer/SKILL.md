@@ -1,7 +1,7 @@
 ---
 name: coderepoanalyzer
 description: "Map a Python/Java repo and measure blast radius before changing code: entry points, data models, callers, tests to run. Use before adding a feature, fixing a bug, refactoring or deleting code."
-version: 0.5.0
+version: 0.6.0
 author: mahi80
 platforms: [linux, macos, windows]
 metadata:

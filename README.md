@@ -245,8 +245,14 @@ In write mode the model can also propose edits and test runs. Nothing happens wi
 | OpenAI-compatible (OpenAI, Azure OpenAI v1, Ollama, vLLM, ...) | `OPENAI_API_KEY` and/or `OPENAI_BASE_URL` | `--model NAME` |
 | AWS Bedrock | `AWS_BEARER_TOKEN_BEDROCK`, or normal AWS credentials with `boto3` installed | `--model MODEL_ID`, `AWS_REGION` |
 
-- Keys are read from the environment and never written anywhere. `--provider` forces a choice when
-  several are set; `CRA_CHAT_MODEL` saves typing `--model`.
+- Keys are read from the environment. `--provider` forces a choice when several are set;
+  `CRA_CHAT_MODEL` saves typing `--model`.
+- On your own computer, `cra chat --login` asks for the key once (hidden input) and remembers it,
+  so no `export` is needed afterwards. Add `--provider`, `--model` or `--base-url` to save those
+  too. The key is kept in plain text in `~/.config/coderepoanalyzer/credentials.json`
+  (`%APPDATA%\coderepoanalyzer` on Windows), readable only by your user account, never inside a
+  repository. A variable in the environment always wins over it, and `cra chat --logout` deletes
+  it. Do not use it on a shared or cloud machine such as an interview IDE.
 - What a tool returns, including the code it quotes, is sent to the model you chose. Use a local
   endpoint (`--base-url http://localhost:11434/v1`) for code that must not leave the machine.
 - The file reader stays inside the repository and refuses files that usually hold secrets

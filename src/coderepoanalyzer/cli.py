@@ -161,6 +161,13 @@ def cmd_chat(args):
     if args.max_steps is None:
         args.max_steps = 30 if args.write else 12
     try:
+        if args.logout:
+            print("the saved key was removed" if chat.logout() else "there was no saved key")
+            return 0
+        if args.login:
+            path = chat.login(provider=args.provider, model=args.model, base_url=args.base_url, log=_note)
+            print("saved to %s\nnext: cra chat --check" % path)
+            return 0
         return chat.run(args.repo, provider_name=args.provider, model=args.model, base_url=args.base_url,
                         question=args.question, max_steps=args.max_steps, jobs=args.jobs, write=args.write,
                         check_only=args.check)
@@ -248,6 +255,9 @@ def build_parser():
     s.add_argument("--provider", choices=["anthropic", "openai", "bedrock"], help="default: picked from the keys in your environment")
     s.add_argument("--model", help="model name or id (needed for openai and bedrock)")
     s.add_argument("--base-url", help="endpoint for an OpenAI-compatible server, e.g. http://localhost:11434/v1")
+    s.add_argument("--login", action="store_true",
+                   help="ask for an API key once (hidden) and remember it on this computer; use with --provider/--model")
+    s.add_argument("--logout", action="store_true", help="forget the key saved by --login")
     s.add_argument("--check", action="store_true", help="test the key, the model and tool calling with one tiny request, then exit")
     s.add_argument("--write", action="store_true",
                    help="let the model propose edits and test runs; each is shown and needs your yes")

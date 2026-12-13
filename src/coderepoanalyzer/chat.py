@@ -8,7 +8,8 @@ With --write it may also propose edits and test runs. Each one is shown first (a
 command) and happens only after you answer yes. Edits stay inside the repository and away from
 secret files; commands are limited to test runners and are started without a shell.
 
-Model access is taken from environment variables and nothing is ever written to disk:
+Model access is taken from environment variables. `cra chat --login` can also remember a key in a
+private file in your home folder (see login() below); a variable set in the environment always wins:
 
   Anthropic           ANTHROPIC_API_KEY                      (optional ANTHROPIC_BASE_URL)
   OpenAI-compatible   OPENAI_API_KEY and/or OPENAI_BASE_URL   (OpenAI, Azure OpenAI v1, Ollama, vLLM, ...)
@@ -20,6 +21,7 @@ from __future__ import annotations
 
 import difflib
 import fnmatch
+import getpass
 import json
 import os
 import shlex
@@ -642,6 +644,87 @@ class Bedrock(Provider):
         return text, calls, note
 
 
+# ---------------------------------------------------------------------- a remembered key (optional)
+KEY_VARIABLE = {"anthropic": "ANTHROPIC_API_KEY", "openai": "OPENAI_API_KEY", "bedrock": "AWS_BEARER_TOKEN_BEDROCK"}
+
+
+def credentials_path() -> str:
+    if sys.platform == "win32":
+        base = os.environ.get("APPDATA") or os.path.join(os.path.expanduser("~"), "AppData", "Roaming")
+    else:
+        base = os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config")
+    return os.path.join(base, "coderepoanalyzer", "credentials.json")
+
+
+def load_credentials() -> dict:
+    """The variables saved by --login ({} when there are none or the file is unreadable)."""
+    try:
+        with open(credentials_path(), encoding="utf8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return {}
+    env = data.get("env") if isinstance(data, dict) else None
+    return {k: v for k, v in env.items() if isinstance(k, str) and isinstance(v, str) and v} if isinstance(env, dict) else {}
+
+
+def login(provider=None, model=None, base_url=None, ask_secret=None, log=None) -> str:
+    """Ask for a key without showing it and keep it in a file only this user can read. Returns the path."""
+    provider = (provider or "anthropic").lower()
+    if provider not in KEY_VARIABLE:
+        raise ChatError("unknown provider %r: use anthropic, openai or bedrock" % provider)
+    log = log or (lambda line: None)
+    path = credentials_path()
+    log("The key will be kept in plain text in %s, readable only by your user account.\n"
+        "Do this on your own computer only, never on a shared or cloud machine. `cra chat --logout` removes it." % path)
+    ask_secret = ask_secret or getpass.getpass
+    key = (ask_secret("%s (input is hidden): " % KEY_VARIABLE[provider]) or "").strip()
+    if not key:
+        raise ChatError("no key entered; nothing was saved")
+    env = {KEY_VARIABLE[provider]: key, "CRA_CHAT_PROVIDER": provider}
+    if model:
+        env["CRA_CHAT_MODEL"] = model
+    if base_url:
+        env["OPENAI_BASE_URL" if provider == "openai" else
+            "ANTHROPIC_BASE_URL" if provider == "anthropic" else "AWS_ENDPOINT_URL_BEDROCK_RUNTIME"] = base_url
+    folder = os.path.dirname(path)
+    os.makedirs(folder, mode=0o700, exist_ok=True)
+    fd = os.open(path + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)      # private from the first byte
+    try:
+        with os.fdopen(fd, "w", encoding="utf8") as fh:
+            json.dump({"env": env}, fh, indent=2)
+        os.replace(path + ".tmp", path)
+    except BaseException:
+        if os.path.exists(path + ".tmp"):
+            os.unlink(path + ".tmp")
+        raise
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
+    return path
+
+
+def logout() -> bool:
+    try:
+        os.unlink(credentials_path())
+        return True
+    except OSError:
+        return False
+
+
+def effective_env(env=None) -> dict:
+    """What the environment says, completed by what --login saved. The environment always wins: when
+    it names a provider on its own, the saved file is not consulted at all."""
+    env = dict(os.environ if env is None else env)
+    try:
+        pick_provider(None, env)
+        return env
+    except ChatError:
+        pass
+    saved = load_credentials()
+    return dict(saved, **env) if saved else env
+
+
 SETUP_HELP = """no model access found. Set one of these in your shell, then run `cra chat` again:
 
   Anthropic           export ANTHROPIC_API_KEY=...
@@ -649,7 +732,7 @@ SETUP_HELP = """no model access found. Set one of these in your shell, then run 
                       (other endpoints: export OPENAI_BASE_URL=https://.../v1 ; Ollama: http://localhost:11434/v1)
   AWS Bedrock         export AWS_BEARER_TOKEN_BEDROCK=... and pass --model MODEL_ID  (AWS_REGION picks the region)
 
-Keys are read from the environment only and are never stored."""
+On your own computer, `cra chat --login` can remember a key for you instead."""
 
 
 def pick_provider(name=None, env=None) -> str:
@@ -669,7 +752,7 @@ def pick_provider(name=None, env=None) -> str:
 
 
 def make_provider(tools, name=None, model=None, base_url=None, env=None, system=None) -> Provider:
-    env = os.environ if env is None else env
+    env = effective_env(env)
     name = pick_provider(name, env)
     model = model or env.get("CRA_CHAT_MODEL")
     if name == "anthropic":

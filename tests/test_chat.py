@@ -1,6 +1,8 @@
 """cra chat against local stand-ins for the three model APIs: the wire format sent, the tool loop, the guards."""
 import io
 import json
+import os
+import stat
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
@@ -60,12 +62,14 @@ def fake():
 
 
 @pytest.fixture(autouse=True)
-def clean_env(monkeypatch):
+def clean_env(monkeypatch, tmp_path_factory):
     for k in ("ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "ANTHROPIC_VERSION", "OPENAI_API_KEY", "OPENAI_BASE_URL",
               "AWS_BEARER_TOKEN_BEDROCK", "AWS_ACCESS_KEY_ID", "AWS_PROFILE", "AWS_REGION", "AWS_DEFAULT_REGION",
               "AWS_ENDPOINT_URL_BEDROCK_RUNTIME", "CRA_CHAT_PROVIDER", "CRA_CHAT_MODEL"):
         monkeypatch.delenv(k, raising=False)
     monkeypatch.setattr(chat.time, "sleep", lambda s: None)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path_factory.mktemp("config")))      # never the real saved key
+    monkeypatch.setenv("APPDATA", os.environ["XDG_CONFIG_HOME"])
 
 
 def test_anthropic_tool_round_trip(root, fake, monkeypatch, capsys):
@@ -150,7 +154,7 @@ def test_provider_choice_and_setup_help(root, monkeypatch, capsys):
     with pytest.raises(SystemExit):
         main(["chat", "-C", root, "-q", "hi"])
     err = capsys.readouterr().err
-    assert "no model access found" in err and "ANTHROPIC_API_KEY" in err and "never stored" in err
+    assert "no model access found" in err and "ANTHROPIC_API_KEY" in err and "cra chat --login" in err
     assert chat.pick_provider(env={"ANTHROPIC_API_KEY": "a", "OPENAI_API_KEY": "b"}) == "anthropic"
     assert chat.pick_provider(env={"OPENAI_BASE_URL": "http://x/v1"}) == "openai"
     assert chat.pick_provider(env={"AWS_PROFILE": "dev"}) == "bedrock"
@@ -435,3 +439,53 @@ def test_check_reports_a_working_setup_and_a_model_that_ignores_tools(root, fake
     assert "did not call a tool" in capsys.readouterr().err
     assert main(["chat", "-C", root, "-q", "hi"]) == 0                         # an empty reply is reported, not sent back
     assert "the model returned nothing" in capsys.readouterr().out
+
+
+# ---------------------------------------------------------------------- --login / --logout
+def test_login_saves_a_private_file_and_chat_uses_it(root, fake, monkeypatch, capsys):
+    monkeypatch.setattr(chat.getpass, "getpass", lambda prompt: "  sk-saved-key  ")
+    assert main(["chat", "--login"]) == 0
+    out, err = capsys.readouterr()
+    path = chat.credentials_path()
+    assert path in out and "cra chat --check" in out and "plain text" in err and "sk-saved-key" not in out + err
+    assert json.load(open(path))["env"] == {"ANTHROPIC_API_KEY": "sk-saved-key", "CRA_CHAT_PROVIDER": "anthropic"}
+    if os.name == "posix":
+        assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
+    f = fake([(200, {"content": [{"type": "text", "text": "hi"}], "stop_reason": "end_turn"})])
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", f.url)
+    assert main(["chat", "-C", root, "-q", "hello"]) == 0
+    assert f.seen[0]["headers"]["x-api-key"] == "sk-saved-key"
+    assert main(["chat", "--logout"]) == 0 and not os.path.exists(path)
+    assert "removed" in capsys.readouterr().out
+    assert main(["chat", "--logout"]) == 0 and "no saved key" in capsys.readouterr().out
+    with pytest.raises(SystemExit):
+        main(["chat", "-C", root, "-q", "hello"])                              # back to needing a key
+
+
+def test_the_environment_always_wins_over_the_saved_key(root, fake, monkeypatch, capsys):
+    chat.login(ask_secret=lambda prompt: "sk-saved")
+    f = fake([(200, {"choices": [{"message": {"role": "assistant", "content": "from openai"}, "finish_reason": "stop"}]}),
+              (200, {"content": [{"type": "text", "text": "from env key"}], "stop_reason": "end_turn"})])
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-env-openai")                      # another provider in the environment
+    assert main(["chat", "-C", root, "--base-url", f.url + "/v1", "--model", "m", "-q", "hi"]) == 0
+    assert f.seen[0]["headers"]["authorization"] == "Bearer sk-env-openai" and "x-api-key" not in f.seen[0]["headers"]
+    monkeypatch.delenv("OPENAI_API_KEY")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-env-anthropic")                # same provider in the environment
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", f.url)
+    assert main(["chat", "-C", root, "-q", "hi"]) == 0
+    assert f.seen[1]["headers"]["x-api-key"] == "sk-env-anthropic"
+
+
+def test_login_for_other_providers_and_refusals(monkeypatch, capsys):
+    chat.login(provider="openai", model="gpt-x", base_url="http://localhost:11434/v1", ask_secret=lambda p: "k1")
+    assert chat.load_credentials() == {"OPENAI_API_KEY": "k1", "CRA_CHAT_PROVIDER": "openai", "CRA_CHAT_MODEL": "gpt-x",
+                                       "OPENAI_BASE_URL": "http://localhost:11434/v1"}
+    chat.login(provider="bedrock", model="some.model-id", ask_secret=lambda p: "k2")
+    assert chat.load_credentials()["AWS_BEARER_TOKEN_BEDROCK"] == "k2" and "OPENAI_API_KEY" not in chat.load_credentials()
+    with pytest.raises(chat.ChatError):
+        chat.login(ask_secret=lambda p: "   ")
+    assert chat.load_credentials()["AWS_BEARER_TOKEN_BEDROCK"] == "k2"         # a refused login leaves the old key
+    with pytest.raises(chat.ChatError):
+        chat.login(provider="skynet", ask_secret=lambda p: "k")
+    open(chat.credentials_path(), "w").write("{not json")
+    assert chat.load_credentials() == {}                                       # a damaged file is ignored, not fatal
