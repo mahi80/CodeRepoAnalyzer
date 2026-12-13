@@ -16,15 +16,20 @@ Everything is static analysis: nothing in the repository is executed.
 ## Install
 
 ```bash
+pip install coderepoanalyzer
+```
+
+Python 3.9 or newer. This installs the `cra` command (also available as `python -m coderepoanalyzer`).
+The package is [on PyPI](https://pypi.org/project/coderepoanalyzer/). For the latest unreleased code:
+
+```bash
 pip install git+https://github.com/mahi80/CodeRepoAnalyzer.git
 # no git on the machine? the zip works too:
 pip install https://github.com/mahi80/CodeRepoAnalyzer/archive/refs/heads/main.zip
 ```
 
-Python 3.9 or newer. This installs the `cra` command (also available as `python -m coderepoanalyzer`).
-
 Python repositories are parsed with the standard library, so they need no dependency at all.
-`tree-sitter` is only used for Java. If it cannot be installed, add `--no-deps` to the command above:
+`tree-sitter` is only used for Java. If it cannot be installed, add `--no-deps` to the install command:
 Python analysis works fully and Java files are skipped with a warning.
 
 ## Two minutes on a repo you have never seen
@@ -329,16 +334,14 @@ pytest
 `catalog.py` is a plain table that maps libraries to I/O kinds (database, cache, HTTP, queue,
 cloud). Extend it for the stack you are looking at.
 
-## Publishing to PyPI
+## Releasing a new version
 
-The package name `coderepoanalyzer` was free on PyPI when this was written. The repository ships
-a workflow (`.github/workflows/publish.yml`) that uses PyPI trusted publishing, so no token is
-stored anywhere:
+The package is published to PyPI by `.github/workflows/publish.yml` through PyPI trusted
+publishing, so no token is stored anywhere. To release:
 
-1. Sign in at pypi.org and open the publishing settings of your account. Add a pending publisher:
-   project `coderepoanalyzer`, owner `mahi80`, repository `CodeRepoAnalyzer`, workflow
-   `publish.yml`, environment `pypi`.
-2. On GitHub, publish a release (tag `v0.1.0`). The workflow runs the tests, builds and uploads.
-3. `pip install coderepoanalyzer` works from then on.
+1. Bump `version` in `pyproject.toml` and in `src/coderepoanalyzer/__init__.py`, then push.
+   PyPI never accepts the same version number twice.
+2. On GitHub, open Actions, pick "publish to PyPI" and run the workflow on `main`
+   (publishing a GitHub release starts it as well).
 
-By hand instead: `python -m build && twine upload dist/*` with a PyPI API token.
+The workflow runs the tests, builds the wheel and source archive, and uploads them.
