@@ -229,3 +229,139 @@ def test_interactive_session_reset_and_recovery(root, fake, monkeypatch):
     assert "answered 500: boom" in err.getvalue() and "Read-only" in err.getvalue()
     assert f.seen[1]["body"]["messages"][-1] == {"role": "user", "content": "two"}
     assert f.seen[-1]["body"]["messages"] == [{"role": "user", "content": "three"}]   # failed turn dropped, then reset
+
+
+# ---------------------------------------------------------------------- --write: edits and test runs, each approved
+def writer(root, answers):
+    shown, asked = [], []
+    replies = iter(answers)
+
+    def confirm(question):
+        asked.append(question)
+        return next(replies)
+    return chat.Tools(root, jobs=1, write=True, confirm=confirm, show=shown.append), shown, asked
+
+
+def read(root, rel):
+    with open("%s/%s" % (root, rel), newline="") as fh:
+        return fh.read()
+
+
+def test_read_only_chat_has_no_write_tools(root):
+    tools = chat.Tools(root, jobs=1)
+    assert not {"edit_file", "write_file", "run_tests"} & {s["name"] for s in tools.specs}
+    text, failed = tools.call("edit_file", {"path": "shop/pricing.py", "old_text": "TAX_RATE = 0.2", "new_text": "TAX_RATE = 9"})
+    assert failed and "unknown tool" in text and "TAX_RATE = 0.2" in read(root, "shop/pricing.py")
+
+
+def test_edit_is_shown_then_applied_only_on_yes(root):
+    tools, shown, asked = writer(root, ["n", "use 0.3 instead", "y"])
+    args = {"path": "shop/pricing.py", "old_text": "TAX_RATE = 0.2", "new_text": "TAX_RATE = 0.25"}
+    text, failed = tools.call("edit_file", args)
+    assert failed and "declined" in text and "TAX_RATE = 0.2\n" in read(root, "shop/pricing.py")
+    assert "-TAX_RATE = 0.2" in shown[0] and "+TAX_RATE = 0.25" in shown[0] and "apply this edit to shop/pricing.py?" in asked[0]
+    text, failed = tools.call("edit_file", args)
+    assert failed and text.endswith("said: use 0.3 instead")                  # the person's words reach the model
+    text, failed = tools.call("edit_file", args)
+    assert not failed and text == "applied to shop/pricing.py" and "TAX_RATE = 0.25\n" in read(root, "shop/pricing.py")
+    # the analyzer sees the edit straight away
+    out, failed = tools.call("diff_impact", {})
+    assert "needs a git repository" in out or "TAX_RATE" in out
+
+
+def test_edit_must_match_exactly_once_and_keeps_line_endings(root):
+    tools, shown, asked = writer(root, ["y"])
+    assert "was not found" in tools.call("edit_file", {"path": "shop/pricing.py", "old_text": "nope()", "new_text": "x"})[0]
+    assert "appears" in tools.call("edit_file", {"path": "shop/pricing.py", "old_text": "return", "new_text": "x"})[0]
+    assert "same" in tools.call("edit_file", {"path": "shop/pricing.py", "old_text": "TAX_RATE", "new_text": "TAX_RATE"})[0] \
+        or "appears" in tools.call("edit_file", {"path": "shop/pricing.py", "old_text": "TAX_RATE", "new_text": "TAX_RATE"})[0]
+    assert "no such file" in tools.call("edit_file", {"path": "shop/new.py", "old_text": "a", "new_text": "b"})[0]
+    assert not asked                                                          # nothing reached the person
+    with open(root + "/win.py", "w", newline="") as fh:
+        fh.write("a = 1\r\nb = 2\r\n")
+    text, failed = tools.call("edit_file", {"path": "win.py", "old_text": "a = 1\nb = 2", "new_text": "a = 1\nb = 3"})
+    assert not failed and read(root, "win.py") == "a = 1\r\nb = 3\r\n"
+
+
+def test_all_approves_later_edits_but_never_commands(root):
+    tools, shown, asked = writer(root, ["a", "n"])
+    assert not tools.call("edit_file", {"path": "shop/pricing.py", "old_text": "TAX_RATE = 0.2", "new_text": "TAX_RATE = 0.3"})[1]
+    text, failed = tools.call("write_file", {"path": "tests/test_new.py", "content": "def test_x():\n    assert True\n"})
+    assert not failed and text == "created tests/test_new.py" and len(asked) == 1
+    text, failed = tools.call("run_tests", {"command": "pytest -q tests/test_new.py"})
+    assert failed and "declined" in text and len(asked) == 2                  # a test run is always asked
+
+
+def test_writes_stay_inside_the_repo_and_away_from_secrets(root, tmp_path):
+    tools, shown, asked = writer(root, ["y"] * 20)
+    open(root + "/.env", "w").write("TOKEN=abc\n")
+    for path in ("../evil.py", str(tmp_path / "evil.py"), ".env", ".git/hooks/pre-commit", "deploy.pem", ".cra/x.py", "."):
+        for name, extra in (("write_file", {"content": "x"}), ("edit_file", {"old_text": "TOKEN=abc", "new_text": "x"})):
+            text, failed = tools.call(name, dict(extra, path=path))
+            assert failed and "refused" in text, (name, path, text)
+    assert not asked and not (tmp_path / "evil.py").exists() and read(root, ".env") == "TOKEN=abc\n"
+    import os
+    if hasattr(os, "symlink"):
+        os.symlink(str(tmp_path), root + "/link")
+        assert "outside the repository" in tools.call("write_file", {"path": "link/evil.py", "content": "x"})[0]
+
+
+def test_only_test_runners_can_be_run(root, monkeypatch):
+    for bad in ("rm -rf .", "bash -c 'pytest'", "python -c 'import os'", "python setup.py install", "pytest; rm x",
+                "pytest | tee out", "pytest > out.txt", "curl http://x", "pytest $(whoami)", ""):
+        assert chat.parse_test_command(bad)[0] is None, bad
+    for good in ("pytest -q tests/test_pricing.py", "python -m pytest -k tax", "python3 -m unittest discover",
+                 "./mvnw -q test -Dtest=OrderServiceTest", "gradle test", "tox -e py312"):
+        assert chat.parse_test_command(good)[0], good
+    tools, shown, asked = writer(root, ["y"])
+    assert "refused" in tools.call("run_tests", {"command": "rm -rf ."})[0] and not asked
+
+
+def test_test_runs_report_the_result_and_hide_the_model_keys(root, monkeypatch):
+    import sys
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-must-not-leak")
+    import os
+    os.mkdir(root + "/chk")
+    open(root + "/chk/test_env.py", "w").write(
+        "import os\n\ndef test_no_model_key():\n    assert 'ANTHROPIC_API_KEY' not in os.environ\n\ndef test_fails():\n    assert 1 == 2\n")
+    tools, shown, asked = writer(root, ["y", "y"])
+    cmd = "%s -m pytest -q chk/test_env.py -p no:cacheprovider" % sys.executable.replace("\\", "/")
+    monkeypatch.setattr(chat, "parse_test_command", lambda c: (c.split(), None))   # the interpreter path may not be called "python"
+    text, failed = tools.call("run_tests", {"command": cmd})
+    assert failed and text.startswith("exit code 1") and "1 failed, 1 passed" in text and "sk-must-not-leak" not in text
+    assert shown[0].startswith("$ ") and "(exit code 1)" in shown[1] and "run this in" in asked[0]
+    text, failed = tools.call("run_tests", {"command": cmd + " -k no_model_key"})
+    assert not failed and text.startswith("exit code 0")
+
+
+def test_without_a_person_nothing_is_written(root):
+    tools = chat.Tools(root, jobs=1, write=True, confirm=None)
+    text, failed = tools.call("edit_file", {"path": "shop/pricing.py", "old_text": "TAX_RATE = 0.2", "new_text": "TAX_RATE = 1"})
+    assert failed and "needs the person's approval" in text and "TAX_RATE = 0.2\n" in read(root, "shop/pricing.py")
+    assert tools.call("run_tests", {"command": "pytest -q"})[1]
+
+
+def test_write_mode_end_to_end_through_the_cli(root, fake, monkeypatch, capsys):
+    edit_call = {"type": "tool_use", "id": "t1", "name": "edit_file",
+                 "input": {"path": "shop/pricing.py", "old_text": "TAX_RATE = 0.2", "new_text": "TAX_RATE = 0.25"}}
+    f = fake([(200, {"content": [edit_call], "stop_reason": "tool_use"}),
+              (200, {"content": [{"type": "text", "text": "Tax is now 25%."}], "stop_reason": "end_turn"})])
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "k")
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", f.url)
+    typed = iter(["raise the tax to 25%", "y", "/exit"])
+    out, err = io.StringIO(), io.StringIO()
+    assert chat.run(root, out=out, err=err, read=lambda prompt: next(typed), write=True) == 0
+    assert "Tax is now 25%." in out.getvalue() and "TAX_RATE = 0.25\n" in read(root, "shop/pricing.py")
+    assert "Write mode" in err.getvalue() and "+TAX_RATE = 0.25" in err.getvalue()
+    body = f.seen[0]["body"]
+    assert body["system"].startswith("You are a careful software engineer")
+    assert [t["name"] for t in body["tools"]][-3:] == ["edit_file", "write_file", "run_tests"]
+    assert f.seen[1]["body"]["messages"][2]["content"][0]["content"] == "applied to shop/pricing.py"
+    # one-shot without a terminal: the edit is refused, the file is untouched
+    f2 = fake([(200, {"content": [dict(edit_call, input=dict(edit_call["input"], old_text="TAX_RATE = 0.25", new_text="TAX_RATE = 0.5"))], "stop_reason": "tool_use"}),
+               (200, {"content": [{"type": "text", "text": "I could not apply it."}], "stop_reason": "end_turn"})])
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", f2.url)
+    monkeypatch.setattr("sys.stdin", io.StringIO(""))
+    assert main(["chat", "-C", root, "--write", "-q", "set tax to 50%"]) == 0
+    assert "TAX_RATE = 0.25\n" in read(root, "shop/pricing.py")
+    assert f2.seen[1]["body"]["messages"][2]["content"][0]["is_error"] is True

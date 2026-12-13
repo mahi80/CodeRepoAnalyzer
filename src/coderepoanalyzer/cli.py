@@ -158,9 +158,11 @@ def cmd_mcp(args):
 
 def cmd_chat(args):
     from . import chat
+    if args.max_steps is None:
+        args.max_steps = 30 if args.write else 12
     try:
         return chat.run(args.repo, provider_name=args.provider, model=args.model, base_url=args.base_url,
-                        question=args.question, max_steps=args.max_steps, jobs=args.jobs)
+                        question=args.question, max_steps=args.max_steps, jobs=args.jobs, write=args.write)
     except chat.ChatError as e:
         _die(str(e))
 
@@ -239,13 +241,15 @@ def build_parser():
     s.add_argument("-j", "--jobs", type=int, help="parser processes (default: CPU count)")
     s.set_defaults(fn=cmd_mcp)
 
-    s = sub.add_parser("chat", help="ask questions about the repo in plain language (read-only; needs a model API key)")
+    s = sub.add_parser("chat", help="ask about the repo in plain language; --write lets it edit with your approval (needs a model API key)")
     s.add_argument("-C", "--repo", default=".", help="repository root (default: current directory)")
     s.add_argument("-q", "--question", help="ask one question, print the answer and exit")
     s.add_argument("--provider", choices=["anthropic", "openai", "bedrock"], help="default: picked from the keys in your environment")
     s.add_argument("--model", help="model name or id (needed for openai and bedrock)")
     s.add_argument("--base-url", help="endpoint for an OpenAI-compatible server, e.g. http://localhost:11434/v1")
-    s.add_argument("--max-steps", type=int, default=12, help="tool rounds allowed per question (default 12)")
+    s.add_argument("--write", action="store_true",
+                   help="let the model propose edits and test runs; each is shown and needs your yes")
+    s.add_argument("--max-steps", type=int, default=None, help="tool rounds allowed per question (default 12, 30 with --write)")
     s.add_argument("-j", "--jobs", type=int, help="parser processes (default: CPU count)")
     s.set_defaults(fn=cmd_chat)
 

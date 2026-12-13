@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "coderepoanalyzer"
-version = "0.3.0"
+version = "0.4.0"
 description = "Understand a big repo fast: code graph, blast radius and history backtest for Python and Java. Ships an MCP tool server for Hermes Agent and other coding agents"
 readme = "README.md"
 requires-python = ">=3.9"

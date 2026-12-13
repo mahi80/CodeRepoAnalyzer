@@ -163,6 +163,7 @@ REMOVAL: BECOMES DEAD CODE, SAFE TO DELETE WITH IT (2)
 | `cra backtest [path]` | Replay git history to measure how well the radius predicts real changes |
 | `cra index [path] [--force]` | Build the index explicitly (other commands do it when needed) |
 | `cra chat [-q "question"]` | Ask about the repo in plain language. Read-only; needs a model API key |
+| `cra chat --write` | The same, and it may edit files and run tests, each only after you approve it |
 | `cra hermes install` | Connect to Hermes Agent: register the tool server and install the skill. Also `status`, `uninstall` |
 | `cra mcp` | Run as an MCP tool server on stdin/stdout. Started by the agent, not by hand |
 
@@ -193,9 +194,33 @@ cra chat -q "what breaks if I change OrderService.place_order?"
 ```
 
 The model gets the analyzer's tools (map, find, explain, blast radius, diff impact) and a guarded
-file reader, and answers from what they return. It is read-only: it explains and plans, and tells
-you the edits and the tests to run. It never changes a file or runs a command. For an agent that
-makes the changes, use Hermes (next section).
+file reader, and answers from what they return. By default it is read-only: it explains and plans,
+and tells you the edits and the tests to run.
+
+### Let it make the change: `cra chat --write`
+
+```bash
+git checkout -b my-change
+cra chat --write
+> add a discount code to checkout, test first
+```
+
+In write mode the model can also propose edits and test runs. Nothing happens without you:
+
+| It wants to | You see | You answer |
+|---|---|---|
+| Change a file | The diff | `y` yes, `n` no, `a` yes to all further edits, or type what to change instead |
+| Create a file | Its content as a diff | the same |
+| Run tests | The exact command | `y` or `n`, or type what to run instead. Asked every time |
+
+- Edits stay inside the repository and never touch `.git`, `.env`, key or credential files.
+- Only test runners can be run (pytest, `python -m pytest`/`unittest`, mvn, gradle, tox, nox),
+  started without a shell, so no pipes, redirects or chained commands. Your model keys are removed
+  from the environment the tests run in.
+- With `-q` and no terminal to ask, nothing is written.
+- Work on a branch: `git diff` shows everything it did and `git checkout .` undoes it.
+- It is deliberately simple: one repository, no memory between sessions. For longer autonomous
+  work use Hermes (next section).
 
 | Model access | Set in your shell | Also needed |
 |---|---|---|
