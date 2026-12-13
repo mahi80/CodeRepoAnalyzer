@@ -4,12 +4,12 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "coderepoanalyzer"
-version = "0.1.0"
-description = "Understand a big repo fast: code graph, blast radius and history backtest for Python and Java"
+version = "0.2.0"
+description = "Understand a big repo fast: code graph, blast radius and history backtest for Python and Java. Ships an MCP tool server for Hermes Agent and other coding agents"
 readme = "README.md"
 requires-python = ">=3.9"
 authors = [{ name = "mahi80" }]
-keywords = ["code-analysis", "call-graph", "impact-analysis", "blast-radius", "tdd", "static-analysis"]
+keywords = ["code-analysis", "call-graph", "impact-analysis", "blast-radius", "tdd", "static-analysis", "mcp", "hermes-agent"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Developers",
@@ -25,6 +25,8 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=7", "build"]
+# only for the tests that talk to the server through the official MCP client and re-read edited YAML
+interop = ["mcp>=2.3; python_version >= '3.10'", "pyyaml"]
 
 [project.urls]
 Homepage = "https://github.com/mahi80/CodeRepoAnalyzer"
@@ -36,6 +38,9 @@ coderepoanalyzer = "coderepoanalyzer.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+coderepoanalyzer = ["skills/*/SKILL.md"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

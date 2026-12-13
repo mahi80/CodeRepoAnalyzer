@@ -1,4 +1,4 @@
-"""Command line: cra index | map | explain | impact | find | backtest
+"""Command line: cra index | map | explain | impact | find | backtest | mcp | hermes
 
 The index is built on first use and refreshed automatically whenever a file changes, so the usual
 flow is simply:  cd <repo> && cra map
@@ -10,12 +10,13 @@ import json
 import sys
 import time
 
-from . import __version__, gitsig, render
+from . import __version__, render, service
 from . import backtest as bt
-from .build import build_graph, open_repo
-from .impact import DEFAULT_DEPTH, MIN_CONF, analyze, expand_seeds, find_symbols, pick_targets, seeds_from_hunks
+from .build import open_repo
+from .impact import DEFAULT_DEPTH, MIN_CONF
 from .overview import build_map, explain
-from .sources import is_git_repo, revision_sources
+from .service import QueryError
+from .sources import is_git_repo
 
 
 def _note(msg):
@@ -47,21 +48,11 @@ def _emit(args, data, text_fn, **kw):
         sys.stdout.write(text_fn(data, md=(args.format == "md"), **kw))
 
 
-def _resolve(repo, query):
-    g = repo.g
-    found = find_symbols(g, query)
-    if not found:
-        near = find_symbols(g, query.rsplit(".", 1)[-1], fuzzy=True)[:8]
-        hint = ("; did you mean: " + ", ".join(g.nodes[i].qualname for i in near)) if near else ""
-        _die("no symbol or file matches %r%s" % (query, hint))
-    targets, ambiguous = pick_targets(g, found)
-    if ambiguous:
-        _note("cra: %r is ambiguous, be more specific:" % query)
-        for i in ambiguous[:20]:
-            n = g.nodes[i]
-            _note("  %-11s %s  (%s)" % (n.kind, n.qualname, n.loc()))
-        raise SystemExit(2)
-    return targets
+def _fail(err: QueryError):
+    _note("cra: " + err.message)
+    for line in err.details:
+        _note(line)
+    raise SystemExit(2)
 
 
 # ---------------------------------------------------------------------- commands
@@ -97,7 +88,10 @@ def cmd_map(args):
 
 def cmd_explain(args):
     repo = _open(args)
-    targets = _resolve(repo, args.symbol)
+    try:
+        targets = service.resolve(repo.g, args.symbol)
+    except QueryError as e:
+        _fail(e)
     data = [explain(repo, t, limit=args.limit) for t in targets]
     if args.format == "json":
         print(json.dumps(data if len(data) > 1 else data[0], indent=2, default=str))
@@ -108,54 +102,34 @@ def cmd_explain(args):
 
 def cmd_find(args):
     repo = _open(args)
-    g = repo.g
-    found = find_symbols(g, args.pattern, fuzzy=True)
-    rows = [{"kind": g.nodes[i].kind, "qualname": g.nodes[i].qualname, "loc": g.nodes[i].loc()} for i in found[:args.limit]]
+    rows, total = service.find_rows(repo.g, args.pattern, limit=args.limit)
     if args.format == "json":
         print(json.dumps(rows, indent=2))
     else:
         t = render.table(["KIND", "SYMBOL", "WHERE"], [[r["kind"], r["qualname"], r["loc"]] for r in rows],
                          md=(args.format == "md"), caps={1: 90, 2: 70}, indent="")
         print(t or "no match")
-        if len(found) > args.limit:
-            print("... %d more (raise --limit)" % (len(found) - args.limit))
+        if total > args.limit:
+            print("... %d more (raise --limit)" % (total - args.limit))
     return 0
 
 
 def cmd_impact(args):
     repo = _open(args)
-    g, extra = repo.g, {}
-    if args.diff is not None:
-        if not is_git_repo(repo.root):
-            _die("--diff needs a git repository")
-        base, _, target = args.diff.partition("..")
-        base, target = base or "HEAD", target or None
-        if gitsig.resolve_rev(repo.root, base) is None:
-            _die("unknown revision %r" % base)
-        srcs, fill = revision_sources(repo.root, base)        # the graph as it was before the change
-        g = build_graph(srcs, cache=repo.store, jobs=args.jobs, fill=fill)
-        hunks = gitsig.diff_hunks(repo.root, base, target)
-        seeds, new_files, seed_conf = [], [], {}
-        for path, h in sorted(hunks.items()):
-            if h["status"] == "A" or path not in g.files:
-                new_files.append(path)
-            elif h["status"] == "D":
-                seeds += expand_seeds(g, [g.files[path]])
-            else:
-                seeds += seeds_from_hunks(g, path, h["old"], seed_conf)
-        if not seeds and not new_files:
-            print("no changes to .py/.java files between %s and %s" % (base, target or "the working tree"))
-            return 0
-        extra = {"new_files": new_files, "diff": {"base": base, "target": target or "working tree"}}
-    else:
-        if not args.targets:
-            _die("give a symbol or file to analyse, or use --diff")
-        seeds, seed_conf = [], None
-        for q in args.targets:
-            seeds += expand_seeds(g, _resolve(repo, q))
-    res = analyze(g, seeds, repo.signals, remove=args.remove, max_depth=args.depth, min_conf=args.min_confidence,
-                  seed_conf=seed_conf)
-    res.update(extra)
+    try:
+        if args.diff is not None:
+            res = service.diff_impact(repo, args.diff, remove=args.remove, depth=args.depth,
+                                      min_conf=args.min_confidence, jobs=args.jobs)
+            if res.get("no_changes"):
+                print(service.no_changes_text(res))
+                return 0
+        else:
+            if not args.targets:
+                _die("give a symbol or file to analyse, or use --diff")
+            res = service.symbol_impact(repo, args.targets, remove=args.remove, depth=args.depth,
+                                        min_conf=args.min_confidence)
+    except QueryError as e:
+        _fail(e)
     _emit(args, res, render.render_impact, show_all=args.all, limit=args.limit)
     return 0
 
@@ -172,6 +146,31 @@ def cmd_backtest(args):
                  cache=repo.store, jobs=args.jobs, progress=None if args.format == "json" else progress)
     _emit(args, res, render.render_backtest)
     return 0
+
+
+def cmd_mcp(args):
+    from . import mcp_server
+    if sys.stdin.isatty():
+        _note("cra mcp speaks the MCP protocol on stdin/stdout and is meant to be started by an agent.\n"
+              "To connect it to Hermes Agent run: cra hermes install      (Ctrl-D or Ctrl-C to leave)")
+    return mcp_server.main(root=args.repo, jobs=args.jobs)
+
+
+def cmd_hermes(args):
+    from . import hermes
+    if args.action == "status":
+        print(hermes.render_status(hermes.status(home=args.home, name=args.name)))
+        return 0
+    if args.action == "uninstall":
+        r = hermes.uninstall(home=args.home, name=args.name, dry_run=args.dry_run)
+        print(hermes.render_uninstall(r))
+        return 0 if r["home_exists"] and not str(r["config"]).startswith("manual") else 1
+    try:
+        r = hermes.install(home=args.home, name=args.name, repo=args.repo, force=args.force, dry_run=args.dry_run)
+    except ValueError as e:
+        _die(str(e))
+    print(hermes.render_install(r))
+    return 0 if r["home_exists"] and r["config"] in ("added", "updated", "unchanged") else 1
 
 
 # ---------------------------------------------------------------------- parser
@@ -225,6 +224,20 @@ def build_parser():
     s.add_argument("--max-files", type=int, default=12, help="skip commits touching more source files than this")
     s.add_argument("--depth", type=int, default=4, help="radius depth used for the test (default 4)")
     s.set_defaults(fn=cmd_backtest)
+
+    s = sub.add_parser("mcp", help="run as an MCP tool server on stdin/stdout, for Hermes Agent and other coding agents")
+    s.add_argument("-C", "--repo", help="repository analysed by default (default: the directory the server is started in)")
+    s.add_argument("-j", "--jobs", type=int, help="parser processes (default: CPU count)")
+    s.set_defaults(fn=cmd_mcp)
+
+    s = sub.add_parser("hermes", help="connect to Hermes Agent: register the tool server and install the skill")
+    s.add_argument("action", choices=["install", "status", "uninstall"])
+    s.add_argument("--home", help="Hermes data folder (default: $HERMES_HOME, else ~/.hermes)")
+    s.add_argument("--name", default="cra", help="name of the server entry in Hermes (default: cra)")
+    s.add_argument("--repo", help="pin the server to one repository instead of the folder Hermes is started in")
+    s.add_argument("--force", action="store_true", help="replace an existing entry of the same name")
+    s.add_argument("--dry-run", action="store_true", help="show what would change and write nothing")
+    s.set_defaults(fn=cmd_hermes)
     return p
 
 

@@ -13,6 +13,10 @@ Understand a big repository quickly, and know what a change will hit before you 
 
 Everything is static analysis: nothing in the repository is executed.
 
+An AI coding agent can ask the same questions while it works. `cra hermes install` connects the
+analyzer to [Hermes Agent](https://hermesagent.com), and `cra mcp` serves any other MCP client:
+see [Let an agent use it](#let-an-agent-use-it-hermes-agent).
+
 ## Install
 
 ```bash
@@ -155,6 +159,8 @@ REMOVAL: BECOMES DEAD CODE, SAFE TO DELETE WITH IT (2)
 | `cra find <text>` | Search symbols by name |
 | `cra backtest [path]` | Replay git history to measure how well the radius predicts real changes |
 | `cra index [path] [--force]` | Build the index explicitly (other commands do it when needed) |
+| `cra hermes install` | Connect to Hermes Agent: register the tool server and install the skill. Also `status`, `uninstall` |
+| `cra mcp` | Run as an MCP tool server on stdin/stdout. Started by the agent, not by hand |
 
 A symbol can be a bare name (`apply_tax`), a member (`OrderService.place_order`), a qualified name
 (`shop.services.OrderService.place_order`), a Java signature (`Owner.getPet(String)`) or a file
@@ -172,6 +178,74 @@ Useful options for `impact`: `--depth N` (default 6 hops), `--min-confidence X` 
 4. Red, green, refactor. Run the "Tests to run" list in the loop and the full suite at the end.
 5. `cra impact --diff` on the finished change. Anything that appears there and was not in step 2
    deserves a second look.
+
+## Let an agent use it: Hermes Agent
+
+[Hermes Agent](https://hermesagent.com) is an open-source agent that edits files, runs commands and
+tests, and works with the model provider you choose. On its own it learns a repository by reading
+and searching files. Connected to CodeRepoAnalyzer it can also ask for the map, the callers and the
+blast radius, change the code, and then check what its own edits hit.
+
+```bash
+pip install -U coderepoanalyzer
+cra hermes install          # registers the tool server in Hermes and installs the skill
+hermes mcp test cra         # Hermes connects and lists the five tools
+cd your-repo && hermes
+```
+
+Then ask in plain language:
+
+- "Map this repo."
+- "What breaks if I change `OrderService.place_order`?"
+- "Add a discount code to checkout, test first. Show me the blast radius before you edit."
+
+| `cra hermes install` does | Where | Notes |
+|---|---|---|
+| Adds the server entry `mcp_servers.cra` | `~/.hermes/config.yaml` | Edited as text: comments and other settings stay as they were. The previous file is kept as `config.yaml.bak-cra` |
+| Installs the skill `coderepoanalyzer` | `~/.hermes/skills/software-development/coderepoanalyzer/` | Teaches the loop: map, blast radius, test first, change, check the diff |
+
+`cra hermes status` shows what is installed, `cra hermes uninstall` removes both, `--dry-run` shows
+the change without writing. `--home DIR` points at another Hermes data folder (default:
+`$HERMES_HOME`, else `~/.hermes`, or `%LOCALAPPDATA%\hermes` on Windows), `--repo PATH` pins the
+server to one repository, `--name` and `--force` handle an existing entry. If the config file has an unusual layout, nothing is edited and
+the command prints the `hermes mcp add ...` line to run instead.
+
+The tools the agent gets (Hermes shows them as `mcp__cra__repo_map` and so on):
+
+| Tool | Answers |
+|---|---|
+| `repo_map` | Entry points, external systems, data models, structure, hubs, hotspots |
+| `find_symbol` | The exact name and location of a class, function, method or field |
+| `explain_symbol` | Inputs, outputs, callers, callees, data touched, tests that reach it |
+| `blast_radius` | What changing or removing the given symbols affects, and the tests to run |
+| `diff_impact` | The same for the edits actually made: uncommitted work, or any two revisions |
+
+Good to know:
+
+- The tools only read source code and keep their own index in `.cra/`; the edits are made by
+  Hermes's own file and terminal tools. Work on a branch and keep Hermes's approval prompts on.
+  The index refreshes on every call, so the agent sees the code as it is after its last edit.
+- Model access is set up in Hermes (`hermes model`): API keys, providers, local models.
+  CodeRepoAnalyzer never sees a key and makes no network calls.
+- Hermes starts the server in the session's working folder, normally the one you launch `hermes`
+  from. Every tool also takes a `repo` argument, so one registration covers all your repositories.
+- The analyzer reads source files as text and never runs them. It is started through the
+  installed `cra` launcher and leaves the repository folder before doing any work, so files in the
+  repository are not on its import path. That matters when an agent is pointed at code you do
+  not know yet.
+- Better facts do not make every edit right: read the diff before you merge it.
+
+### Any other MCP client
+
+`cra mcp` is a plain MCP server over stdio with no dependencies of its own. It speaks the
+handshake versions of the protocol (2024-11-05 to 2025-11-25) and the stateless 2026-07-28 version,
+and the test suite drives it through the official `mcp` Python client, the library Hermes uses.
+Register the command `cra mcp` as a stdio server in your client. Most clients take an entry of this
+shape:
+
+```json
+{ "mcpServers": { "cra": { "command": "cra", "args": ["mcp"] } } }
+```
 
 ## How it works
 
@@ -309,15 +383,14 @@ Later commands reuse the index: about 2 s on Django or Guava, mostly spent check
 2. Several repositories in one graph, matched on resource names.
 3. Local twin generator: docker-compose with real engines and cloud emulators, built from the
    resource nodes, to confirm a predicted radius by running the tests.
-4. MCP server, so a coding agent can ask for the blast radius before it edits.
-5. More languages. An extractor plus a resolver is all a language needs; the graph, impact,
+4. More languages. An extractor plus a resolver is all a language needs; the graph, impact,
    backtest and output layers are shared.
 
 ## Development
 
 ```bash
 git clone https://github.com/mahi80/CodeRepoAnalyzer && cd CodeRepoAnalyzer
-pip install -e ".[dev]"
+pip install -e ".[dev,interop]"     # interop adds the official MCP client and PyYAML for two test files
 pytest
 ```
 
@@ -328,6 +401,9 @@ pytest
 | `tags.py`, `catalog.py` | Tests, HTTP test-to-route links, external I/O categories |
 | `impact.py`, `backtest.py` | Blast radius and its evaluation |
 | `overview.py`, `render.py`, `cli.py` | Map and explain views, text and markdown output, commands |
+| `service.py` | Queries shared by the command line and the agent tools |
+| `mcp_server.py`, `mcp_tools.py` | The MCP stdio server and the five tools it offers |
+| `hermes.py`, `skills/coderepoanalyzer/SKILL.md` | Hermes Agent installer and the skill it installs |
 | `store.py`, `sources.py`, `gitsig.py` | SQLite index and parse cache, file and git access |
 | `tests/fixtures/` | Two small projects (Python, Java) the tests assert against |
 
@@ -339,8 +415,9 @@ cloud). Extend it for the stack you are looking at.
 The package is published to PyPI by `.github/workflows/publish.yml` through PyPI trusted
 publishing, so no token is stored anywhere. To release:
 
-1. Bump `version` in `pyproject.toml` and in `src/coderepoanalyzer/__init__.py`, then push.
-   PyPI never accepts the same version number twice.
+1. Bump `version` in `pyproject.toml`, in `src/coderepoanalyzer/__init__.py` and in the skill's
+   front matter (a test keeps the three in step), then push. PyPI never accepts the same version
+   number twice.
 2. On GitHub, open Actions, pick "publish to PyPI" and run the workflow on `main`
    (publishing a GitHub release starts it as well).
 

@@ -1,9 +1,11 @@
 """Where source files come from: the working tree, or any git revision (without checking it out)."""
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import os
 import subprocess
+import sys
 
 from .extract import lang_of
 
@@ -23,6 +25,51 @@ class Src:
         self.sha = sha        # git blob sha of the content (cache key)
         self.lang = lang
         self.text = text      # None until loaded
+
+
+def neutral_dir():
+    """An empty folder of our own, or None if one cannot be had.
+
+    Helper processes (the parser pool) start a fresh Python in the current directory, and a fresh
+    Python looks there for modules first. Run from inside an analysed repository, that would let a
+    file named like a standard module be imported by mistake. Starting them from an empty folder
+    that only this user can write to closes that door.
+    """
+    if sys.platform == "win32":
+        base = os.environ.get("LOCALAPPDATA") or os.path.join(os.path.expanduser("~"), "AppData", "Local")
+    else:
+        base = os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache")
+    path = os.path.join(base, "coderepoanalyzer", "empty")
+    try:
+        os.makedirs(path, mode=0o700, exist_ok=True)
+        if os.listdir(path):
+            return None
+        if hasattr(os, "getuid") and os.stat(path).st_uid != os.getuid():
+            return None
+    except OSError:
+        return None
+    return path
+
+
+@contextlib.contextmanager
+def neutral_cwd():
+    """Run a block with the working directory moved to neutral_dir(), then move back."""
+    target = neutral_dir()
+    try:
+        before = os.getcwd()
+    except OSError:
+        before = None
+    if target is None or before is None:
+        yield
+        return
+    os.chdir(target)
+    try:
+        yield
+    finally:
+        try:
+            os.chdir(before)
+        except OSError:
+            pass
 
 
 def blob_sha(data: bytes) -> str:

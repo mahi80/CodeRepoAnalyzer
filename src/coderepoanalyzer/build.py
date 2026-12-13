@@ -11,7 +11,7 @@ from .extract import extract_json, java_available
 from .graph import Graph
 from .resolve_java import JavaResolver
 from .resolve_py import PyResolver
-from .sources import is_git_repo, worktree_sources
+from .sources import is_git_repo, neutral_cwd, worktree_sources
 from .store import Store, default_db_path
 from .tags import finalize
 
@@ -35,9 +35,14 @@ def extract_all(srcs, cache=None, jobs=None, fill=None) -> list:
     results = None
     if len(todo) >= PARALLEL_MIN_FILES and jobs > 1:
         try:
+            import multiprocessing
             from concurrent.futures import ProcessPoolExecutor
-            with ProcessPoolExecutor(max_workers=jobs) as ex:
-                results = list(ex.map(extract_json, todo, chunksize=16))
+            # Workers are started as fresh processes ("spawn"), never forked: this code also runs inside
+            # the MCP server, where a thread is waiting on stdin, and a forked copy of that state freezes.
+            # They also must not start inside the analysed repository (see sources.neutral_dir).
+            with neutral_cwd():
+                with ProcessPoolExecutor(max_workers=jobs, mp_context=multiprocessing.get_context("spawn")) as ex:
+                    results = list(ex.map(extract_json, todo, chunksize=16))
         except Exception:
             results = None                        # e.g. sandbox without fork/semaphores: fall back to serial
     if results is None:
@@ -92,13 +97,17 @@ class Repo:
         self.rebuilt = rebuilt
 
 
-def open_repo(root, db=None, jobs=None, force=False, history=500) -> Repo:
-    """Load the index for ``root``; (re)build it if it is missing or any file changed."""
+def open_repo(root, db=None, jobs=None, force=False, history=500, srcs=None) -> Repo:
+    """Load the index for ``root``; (re)build it if it is missing or any file changed.
+
+    ``srcs`` lets a caller that has already listed the working tree pass the listing in.
+    """
     root = os.path.abspath(root)
     if not os.path.isdir(root):
         raise SystemExit("not a directory: %s" % root)
     store = Store(db or default_db_path(root))
-    srcs = worktree_sources(root)
+    if srcs is None:
+        srcs = worktree_sources(root)
     if not force and store.is_current(srcs):
         g = store.load_graph()
         if g is not None:
