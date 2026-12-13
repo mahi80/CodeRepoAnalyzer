@@ -273,15 +273,15 @@ Run it on your own repository before relying on the tool there: `cra backtest --
 
 Measured on 2 CPU cores, cold cache.
 
-| Repository | Files | Index time |
-|---|---|---|
-| spring-petclinic | 50 Java | 0.3 s |
-| apache/commons-lang | 666 Java | 3.6 s |
-| google/guava | 3,207 Java | 15 s |
-| django/django | 2,943 Python | 10 s (peak memory about 540 MB) |
-| saleor/saleor | 4,397 Python | 11 s |
+| Repository | Files | Index time | Peak memory |
+|---|---|---|---|
+| spring-petclinic | 50 Java | 0.2 s | 27 MB |
+| apache/commons-lang | 666 Java | 3 s | 200 MB |
+| google/guava | 3,207 Java | 15 s | 890 MB |
+| django/django | 2,943 Python | 10 s | 540 MB |
+| saleor/saleor | 4,397 Python | 11 s | 600 MB |
 
-Later commands reuse the index: about 2 s on Django, mostly spent checking file hashes.
+Later commands reuse the index: about 2 s on Django or Guava, mostly spent checking file hashes.
 
 ## Limits
 

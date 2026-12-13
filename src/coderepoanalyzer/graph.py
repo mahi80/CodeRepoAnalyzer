@@ -192,8 +192,10 @@ class Graph:
         if n.kind in ("method", "constructor") and "(" in n.qualname:
             # overloaded (Java): keep the parameter types so the rows can be told apart
             same = sum(1 for c in self.children(p) if self.nodes[c].name == n.name and self.nodes[c].kind == n.kind)
-            if same > 1:
-                name += n.qualname[n.qualname.index("(", len(self.nodes[p].qualname)):]
+            i = n.qualname.find("(")
+            j = n.qualname.find(")", i)
+            if same > 1 and j > i >= 0:
+                name += n.qualname[i:j + 1]
         return "%s.%s" % (self.display(p), name)
 
     def stats(self) -> dict:

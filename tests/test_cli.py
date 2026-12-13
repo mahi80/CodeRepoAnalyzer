@@ -95,3 +95,26 @@ def test_java_files_are_skipped_gracefully_without_the_parser(tmp_path, monkeypa
     code, out, err = run(capsys, "map", str(tmp_path))
     assert code == 0 and "python 1" in out and "java 1" in out
     assert "Java files were skipped" in out and "could not be parsed" in out
+
+
+@pytest.mark.parametrize("fixture", ["py_shop", "java_shop"])
+def test_every_symbol_can_be_explained_and_analysed(fixture, tmp_path):
+    """No node of either fixture may crash a view, in any output format."""
+    from coderepoanalyzer import render
+    from coderepoanalyzer.build import open_repo
+    from coderepoanalyzer.impact import analyze, expand_seeds
+    from coderepoanalyzer.overview import build_map, explain
+    if fixture == "java_shop":
+        pytest.importorskip("tree_sitter_java")
+    repo = open_repo(copy_fixture(fixture, tmp_path), jobs=1)
+    g = repo.g
+    data = build_map(repo)
+    assert render.render_map(data) and render.render_map(data, md=True) and json.dumps(data, default=str)
+    for n in g.nodes:
+        if n.kind == "external":
+            continue
+        e = explain(repo, n.id)
+        assert render.render_explain(e) and render.render_explain(e, md=True) and json.dumps(e, default=str)
+        for remove in (False, True):
+            r = analyze(g, expand_seeds(g, [n.id]), repo.signals, remove=remove)
+            assert render.render_impact(r, show_all=True) and render.render_impact(r, md=True) and json.dumps(r)
