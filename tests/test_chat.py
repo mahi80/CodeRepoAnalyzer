@@ -85,7 +85,7 @@ def test_anthropic_tool_round_trip(root, fake, monkeypatch, capsys):
     assert body["model"] == "claude-sonnet-5-5" and body["max_tokens"] > 0 and "read-only" in body["system"]
     assert not {"temperature", "top_p", "top_k"} & set(body)
     names = [t["name"] for t in body["tools"]]
-    assert names == ["repo_map", "find_symbol", "explain_symbol", "blast_radius", "diff_impact", "read_file"]
+    assert names == ["repo_map", "find_symbol", "explain_symbol", "blast_radius", "diff_impact", "read_file", "search_text"]
     assert all(set(t) == {"name", "description", "input_schema"} for t in body["tools"])
     assert body["messages"] == [{"role": "user", "content": "what breaks if I change apply_tax?"}]
     msgs = second["body"]["messages"]
@@ -213,7 +213,7 @@ def test_tools_are_bound_to_the_chat_repository(root, tmp_path):
     text, failed = tools.call("find_symbol", {"query": "secret_plan", "repo": str(other)})
     assert "no symbol matches" in text                                       # the repo argument is ignored
     assert tools.call("rm_rf", {})[1] and tools.call("repo_map", [])[1]
-    assert [s["name"] for s in tools.specs][-1] == "read_file"
+    assert [s["name"] for s in tools.specs][-2:] == ["read_file", "search_text"]
 
 
 def test_interactive_session_reset_and_recovery(root, fake, monkeypatch):
@@ -365,3 +365,73 @@ def test_write_mode_end_to_end_through_the_cli(root, fake, monkeypatch, capsys):
     assert main(["chat", "-C", root, "--write", "-q", "set tax to 50%"]) == 0
     assert "TAX_RATE = 0.25\n" in read(root, "shop/pricing.py")
     assert f2.seen[1]["body"]["messages"][2]["content"][0]["is_error"] is True
+
+
+# ---------------------------------------------------------------------- search, undo, plan, save, usage, check
+def test_search_text_covers_what_the_graph_does_not(root):
+    open(root + "/settings.yml", "w").write("tax:\n  TAX_RATE: 0.2   # mirrored in pricing.py\n")
+    open(root + "/.env", "w").write("TAX_RATE_SECRET=1\n")
+    open(root + "/blob.bin", "wb").write(b"\0\1TAX_RATE")
+    text, failed = chat.search_text(root, {"query": "tax_rate"})
+    assert not failed and "settings.yml:2: TAX_RATE: 0.2" in text and "shop/pricing.py:" in text
+    assert ".env" not in text and "blob.bin" not in text
+    text, _ = chat.search_text(root, {"query": "TAX_RATE", "glob": "*.yml"})
+    assert "settings.yml:2" in text and "shop/pricing.py:" not in text
+    assert "stopped at 1 matches" in chat.search_text(root, {"query": "order", "limit": 1})[0]
+    assert chat.search_text(root, {"query": "zzz-not-here"})[0].startswith("no match")
+    assert chat.search_text(root, {})[1]
+
+
+def test_undo_restores_edits_and_removes_new_files(root):
+    tools, shown, asked = writer(root, ["y", "y", "y"])
+    before = read(root, "shop/pricing.py")
+    tools.call("edit_file", {"path": "shop/pricing.py", "old_text": "TAX_RATE = 0.2", "new_text": "TAX_RATE = 0.3"})
+    tools.call("edit_file", {"path": "shop/pricing.py", "old_text": "TAX_RATE = 0.3", "new_text": "TAX_RATE = 0.4"})
+    tools.call("write_file", {"path": "shop/extra.py", "content": "X = 1\n"})
+    import os
+    assert tools.undo() == ["shop/extra.py"] and not os.path.exists(root + "/shop/extra.py")
+    assert tools.undo() == ["shop/pricing.py"] and "TAX_RATE = 0.3" in read(root, "shop/pricing.py")
+    assert tools.undo(everything=True) == ["shop/pricing.py"] and read(root, "shop/pricing.py") == before
+    assert tools.undo() == []
+
+
+def test_session_commands_plan_save_usage_undo(root, fake, monkeypatch, tmp_path):
+    edit_call = {"type": "tool_use", "id": "t1", "name": "edit_file",
+                 "input": {"path": "shop/pricing.py", "old_text": "TAX_RATE = 0.2", "new_text": "TAX_RATE = 0.25"}}
+    usage = {"input_tokens": 100, "output_tokens": 20}
+    f = fake([(200, {"content": [{"type": "text", "text": "Plan: touch apply_tax."}], "stop_reason": "end_turn", "usage": usage}),
+              (200, {"content": [edit_call], "stop_reason": "tool_use", "usage": usage}),
+              (200, {"content": [{"type": "text", "text": "Done."}], "stop_reason": "end_turn", "usage": usage}),
+              (200, {"content": [{"type": "text", "text": "Understood."}], "stop_reason": "end_turn", "usage": usage})])
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "k")
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", f.url)
+    saved = tmp_path / "plan.md"
+    typed = iter(["/plan", "/plan raise the tax", "do it", "y", "/undo", "/usage", "/save %s" % saved, "/bogus", "ok?", "/exit"])
+    out, err = io.StringIO(), io.StringIO()
+    assert chat.run(root, out=out, err=err, read=lambda prompt: next(typed), write=True) == 0
+    log = err.getvalue()
+    assert "usage: /plan <the change" in log and "restored: shop/pricing.py" in log and "unknown command" in log
+    assert "tokens so far: in 300, out 60" in log and "[tokens: in 100, out 20]" in log
+    assert "TAX_RATE = 0.2\n" in read(root, "shop/pricing.py")                 # the undo put it back
+    first = f.seen[0]["body"]["messages"][0]["content"]
+    assert first.startswith("Do not edit anything yet. I want to make this change: raise the tax") and "blast radius" in first
+    assert "I undid your last edit" in json.dumps(f.seen[3]["body"]["messages"])   # the model is told
+    text = saved.read_text()
+    assert "# cra chat:" in text and "Plan: touch apply_tax." in text and "## do it" in text and "Done." in text
+
+
+def test_check_reports_a_working_setup_and_a_model_that_ignores_tools(root, fake, monkeypatch, capsys):
+    use = {"type": "tool_use", "id": "t", "name": "find_symbol", "input": {"query": "Order"}}
+    f = fake([(200, {"content": [use], "stop_reason": "tool_use", "usage": {"input_tokens": 900, "output_tokens": 30}}),
+              (200, {"content": [{"type": "text", "text": "OK"}], "stop_reason": "end_turn", "usage": {"input_tokens": 950, "output_tokens": 2}}),
+              (200, {"content": [{"type": "text", "text": "OK"}], "stop_reason": "end_turn"}),
+              (200, {"content": [], "stop_reason": "end_turn"})])
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "k")
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", f.url)
+    assert main(["chat", "-C", root, "--check"]) == 0
+    err = capsys.readouterr().err
+    assert "ok: the key works" in err and "tokens in 1850, out 32" in err and "claude-sonnet-5-5" in err
+    assert main(["chat", "-C", root, "--check"]) == 1
+    assert "did not call a tool" in capsys.readouterr().err
+    assert main(["chat", "-C", root, "-q", "hi"]) == 0                         # an empty reply is reported, not sent back
+    assert "the model returned nothing" in capsys.readouterr().out

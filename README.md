@@ -189,13 +189,29 @@ Useful options for `impact`: `--depth N` (default 6 hops), `--min-confidence X` 
 ```bash
 export ANTHROPIC_API_KEY=...        # or one of the other two options below
 cd your-repo
-cra chat                            # a conversation; /reset and /exit inside it
+cra chat --check                    # one tiny request: proves the key, the model and tool calling work
+cra chat                            # a conversation
 cra chat -q "what breaks if I change OrderService.place_order?"
 ```
 
 The model gets the analyzer's tools (map, find, explain, blast radius, diff impact) and a guarded
 file reader, and answers from what they return. By default it is read-only: it explains and plans,
 and tells you the edits and the tests to run.
+
+Inside a conversation:
+
+| Command | What it does |
+|---|---|
+| `/plan <change>` | Plan before touching anything: steps, blast radius, external calls on the path, tests to write first |
+| `/save [file]` | Write the conversation to a markdown file |
+| `/usage` | Tokens used so far (also shown after every answer) |
+| `/undo [all]` | Put back the last edit of this session, or all of them (write mode) |
+| `/reset`, `/exit` | Forget the conversation; leave |
+
+Besides the graph tools the model has `read_file` and `search_text`, a plain text search for what
+the graph does not cover: configuration, SQL, templates and string uses of a name. Latency is
+never measured: for a performance question it lists the database, HTTP, cache and queue calls on
+the path, and real numbers still need a benchmark or a profiler.
 
 ### Let it make the change: `cra chat --write`
 
@@ -218,7 +234,8 @@ In write mode the model can also propose edits and test runs. Nothing happens wi
   started without a shell, so no pipes, redirects or chained commands. Your model keys are removed
   from the environment the tests run in.
 - With `-q` and no terminal to ask, nothing is written.
-- Work on a branch: `git diff` shows everything it did and `git checkout .` undoes it.
+- `/undo` puts back the last edit, `/undo all` every edit of the session. Work on a branch anyway:
+  `git diff` shows everything it did.
 - It is deliberately simple: one repository, no memory between sessions. For longer autonomous
   work use Hermes (next section).
 
